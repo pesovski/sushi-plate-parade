@@ -17,6 +17,24 @@ export function OrderAlerts() {
   const [open, setOpen] = useState(false);
   const [revision, setRevision] = useState(0);
   const token = useRef("");
+  const [accepted, setAccepted] = useState("");
+  useEffect(() => {
+    const show = (id: string) => setAccepted(id ? `Your order ${id.slice(0, 8)} has been accepted by the kitchen.` : "Your order has been accepted by the kitchen.");
+    const url = new URL(window.location.href);
+    const fromLink = url.searchParams.get("order-accepted");
+    if (fromLink !== null) {
+      show(fromLink);
+      url.searchParams.delete("order-accepted");
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    }
+    if (!("serviceWorker" in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; orderId?: unknown } | null;
+      if (data?.type === "order-accepted") show(typeof data.orderId === "string" ? data.orderId : "");
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, []);
   useEffect(() => {
     setEnabled(false); setNotice("");
     let alive = true;
@@ -71,12 +89,17 @@ export function OrderAlerts() {
     finally { setBusy(false); }
   };
 
-  if (!user) return null;
-  return <Dialog open={open} onOpenChange={setOpen}><DialogTrigger asChild>
+  const acceptedDialog = <Dialog open={!!accepted} onOpenChange={(value) => { if (!value) setAccepted(""); }}><DialogContent>
+    <DialogTitle>Order accepted 🎉</DialogTitle>
+    <DialogDescription>{accepted}</DialogDescription>
+    <Button onClick={() => setAccepted("")}>Great, thanks</Button>
+  </DialogContent></Dialog>;
+  if (!user) return acceptedDialog;
+  return <>{acceptedDialog}<Dialog open={open} onOpenChange={setOpen}><DialogTrigger asChild>
     <Button variant="ghost" size="icon" aria-label="Order notifications" title="Order notifications"><Bell /></Button>
   </DialogTrigger><DialogContent><DialogTitle>Order notifications</DialogTitle>
     <DialogDescription>Get notified when the kitchen accepts your order.</DialogDescription>
     <Button disabled={busy} onClick={() => void toggle()}>{enabled ? <BellOff /> : <Bell />}{busy ? "Updating…" : enabled ? "Turn off alerts" : "Enable order alerts"}</Button>
     {notice && <p role="status" className="text-sm text-muted-foreground">{notice}</p>}
-  </DialogContent></Dialog>;
+  </DialogContent></Dialog></>;
 }
