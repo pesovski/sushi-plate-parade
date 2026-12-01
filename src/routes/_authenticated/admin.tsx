@@ -7,9 +7,10 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { AccountDialog } from "@/components/account-dialog";
 import { useAccount } from "@/components/account-provider";
-import { getAdminAccess, getAdminOrders, changeOrderFulfillment } from "@/lib/admin-orders.functions";
-import { fulfillmentLabels, nextFulfillment, orderItemsSchema } from "@/lib/admin-orders-model";
-import logo from "@/assets/restorani-logo-wide.png.asset.json";
+import { Input } from "@/components/ui/input";
+import { getAdminAccess, getAdminOrders, getAdminProducts, changeProductPrice, changeOrderFulfillment } from "@/lib/admin-orders.functions";
+import { fulfillmentLabels, nextFulfillment, orderItemsSchema, parsePriceToCents } from "@/lib/admin-orders-model";
+import logo from "@/assets/restorani-logo-wide.png";
 
 export const Route = createFileRoute("/_authenticated/admin")({
   head: () => ({ meta: [
@@ -22,6 +23,42 @@ export const Route = createFileRoute("/_authenticated/admin")({
   ] }),
   component: AdminOrders,
 });
+
+function ProductRow({ product }: { product: { id: string; name: string; price_cents: number; active: boolean } }) {
+  const queryClient = useQueryClient();
+  const save = useServerFn(changeProductPrice);
+  const current = (product.price_cents / 100).toFixed(2);
+  const [value, setValue] = useState(current);
+  const cents = parsePriceToCents(value);
+  const dirty = cents !== null && cents !== product.price_cents;
+  const mutation = useMutation({
+    mutationFn: (priceCents: number) => save({ data: { productId: product.id, priceCents } }),
+    onSuccess: async () => { await Promise.all([queryClient.invalidateQueries({ queryKey: ["admin-products"] }), queryClient.invalidateQueries({ queryKey: ["sushi-catalog"] })]); },
+  });
+  return <li className="flex flex-wrap items-center justify-between gap-3 py-3">
+    <div className="min-w-0"><span className="font-medium">{product.name}</span>{!product.active && <Badge variant="outline" className="ml-2">Hidden</Badge>}</div>
+    <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); if (dirty && cents !== null) mutation.mutate(cents); }}>
+      <label className="sr-only" htmlFor={`price-${product.id}`}>Price for {product.name}</label>
+      <span aria-hidden className="text-muted-foreground">$</span>
+      <Input id={`price-${product.id}`} inputMode="decimal" className="w-24 tabular-nums" value={value} aria-invalid={cents === null} onChange={(event) => { mutation.reset(); setValue(event.target.value); }} />
+      <Button type="submit" size="sm" disabled={!dirty || mutation.isPending}>{mutation.isPending ? "Saving…" : "Save"}</Button>
+    </form>
+    {cents === null && <p role="alert" className="w-full text-sm text-destructive">Enter a price like 12.50.</p>}
+    {mutation.isError && <p role="alert" className="w-full text-sm text-destructive">{mutation.error.message}</p>}
+    {mutation.isSuccess && !dirty && <p role="status" className="w-full text-sm text-muted-foreground">Price saved.</p>}
+  </li>;
+}
+
+function ProductPrices({ enabled }: { enabled: boolean }) {
+  const { user } = useAccount();
+  const read = useServerFn(getAdminProducts);
+  const products = useQuery({ queryKey: ["admin-products", user?.id], queryFn: () => read(), enabled });
+  return <section aria-labelledby="prices-heading" className="mb-12">
+    <h2 id="prices-heading" className="menu-title text-2xl">Menu prices</h2>
+    <p className="mb-3 mt-1 text-sm text-muted-foreground">Changes apply to new orders. Existing orders keep the price they were placed at.</p>
+    {products.isPending ? <p role="status">Loading products…</p> : products.isError ? <p role="alert">Products could not be loaded. <Button variant="link" onClick={() => void products.refetch()}>Try again</Button></p> : <ul className="divide-y border-y">{products.data.map((product) => <ProductRow key={`${product.id}:${product.price_cents}`} product={product} />)}</ul>}
+  </section>;
+}
 
 function AdminOrders() {
   const { user } = useAccount();
@@ -40,11 +77,13 @@ function AdminOrders() {
     },
   });
   return <div className="min-h-svh bg-background text-foreground">
-    <header className="mx-auto flex max-w-7xl items-center justify-between gap-3 border-b px-4 py-5 sm:px-8"><Link to="/" aria-label="Restorani.bar menu"><img src={logo.url} alt="Restorani.bar" width={1902} height={610} className="w-40 sm:w-56" /></Link><AccountDialog /></header>
+    <header className="mx-auto flex max-w-7xl items-center justify-between gap-3 border-b px-4 py-5 sm:px-8"><Link to="/" aria-label="Restorani.bar menu"><img src={logo} alt="Restorani.bar" width={1902} height={610} className="w-40 sm:w-56" /></Link><AccountDialog /></header>
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-8">
       <Button asChild variant="link" className="px-0"><Link to="/"><ArrowLeft />Menu</Link></Button>
       <div className="mb-8 mt-4 flex items-center justify-between gap-4"><div><p className="text-xs text-muted-foreground">RESTORANI.BAR / KITCHEN</p><h1 className="menu-title mt-2 text-4xl">Orders</h1></div>{access.data && <Button variant="outline" size="icon" title="Refresh orders" aria-label="Refresh orders" disabled={orders.isFetching} onClick={() => void orders.refetch()}><RefreshCw className={orders.isFetching ? "animate-spin motion-reduce:animate-none" : ""} /></Button>}</div>
       {access.isPending ? <p role="status">Checking account access…</p> : access.isError ? <p role="alert">Could not check your access. <Button variant="link" onClick={() => void access.refetch()}>Try again</Button></p> : !access.data ? <p role="alert">Admin access is required to manage orders.</p> : <>
+        <ProductPrices enabled={access.data === true} />
+        <h2 className="menu-title mb-4 text-2xl">Orders</h2>
         {notice && <p role="status" className="mb-4 text-accent-foreground">{notice}</p>}
         {mutation.isError && <p role="alert" className="mb-4 text-destructive">{mutation.error.message}</p>}
         {orders.isPending ? <p role="status">Loading orders…</p> : orders.isError ? <p role="alert">Orders could not be loaded. <Button variant="link" onClick={() => void orders.refetch()}>Try again</Button></p> : <>
